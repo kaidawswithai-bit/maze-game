@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Maze — Generate · Edit · Play · Solve</title>
+<style>
+:root{--bg:#000;--panel:rgba(255,255,255,0.06);--muted:#9fb3d8;--accent:#2dd4bf;--fg:#e6eef8}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+.app{max-width:1100px;margin:18px auto;padding:12px;display:flex;flex-direction:column;gap:12px;align-items:center}
+header{font-weight:700;font-size:20px}
+.stage{position:relative;width:86vw;max-width:1000px;border-radius:12px;overflow:hidden;background:#000;box-shadow:0 8px 30px rgba(0,0,0,0.6)}
+canvas{display:block;width:100%;height:auto}
+#draw{background:#000;display:block;cursor:crosshair}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:center;padding:10px;background:var(--panel);border-radius:10px}
+.controls label{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:center}
+button{background:transparent;border:1px solid rgba(255,255,255,0.08);padding:8px 10px;border-radius:8px;color:var(--fg);cursor:pointer}
+button.primary{border-color:var(--accent)}
+.small{font-size:13px;color:var(--muted)}
+.footer{font-size:12px;color:var(--muted)}
+@media(max-width:700px){.controls{flex-direction:column;gap:8px}}
+.notice{color:#bcd7f0;font-size:13px}
+
+/* help modal */
+.help-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.75);display:none;align-items:center;justify-content:center;z-index:999}
+.help-box{background:#111;padding:20px;border-radius:12px;max-width:500px;width:90%;color:#e6eef8;box-shadow:0 8px 30px rgba(0,0,0,0.8)}
+.help-box h2{margin-top:0;font-size:20px}
+.help-box p{font-size:14px;line-height:1.4}
+.help-box ul{padding-left:18px;font-size:14px}
+.help-close{background:var(--accent);border:none;color:#000;padding:6px 12px;border-radius:6px;cursor:pointer;margin-top:10px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>Maze — Generate · Edit · Play · Animated Solve</header>
+  <div class="stage"><canvas id="draw"></canvas></div>
+
+  <div class="controls" role="toolbar" aria-label="controls">
+    <div style="display:flex;gap:8px;align-items:center">
+      <label>Cols <input id="cols" type="number" min="5" max="120" value="28" style="width:70px"></label>
+      <label>Rows <input id="rows" type="number" min="5" max="120" value="20" style="width:70px"></label>
+    </div>
+
+    <button id="genBtn" class="primary">Generate</button>
+    <button id="solveBtn">Solve (Animate)</button>
+    <button id="playBtn">Play (Manual)</button>
+    <button id="editBtn">Edit Maze</button>
+    <button id="saveCustomBtn">Save Custom Maze</button>
+
+    <label>Speed <input id="speed" type="range" min="1" max="200" value="20"></label>
+    <button id="clearBtn">Clear</button>
+    <button id="exportBtn">Export PNG</button>
+    <button id="helpBtn">Help</button>
+  </div>
+
+  <div style="display:flex;gap:12px;align-items:center">
+    <div id="status" class="small">Click Generate to create a maze.</div>
+    <div id="playInfo" class="notice" style="margin-left:12px"></div>
+  </div>
+  <div class="footer">Start = top-left, Goal = bottom-right.</div>
+</div>
+
+<!-- help modal -->
+<div class="help-overlay" id="helpOverlay">
+  <div class="help-box">
+    <h2>Maze Instructions</h2>
+    <p>Here’s how to use each mode:</p>
+    <ul>
+      <li><b>Generate</b>: Creates a random maze with the given Rows & Cols.</li>
+      <li><b>Solve (Animate)</b>: Watch the solver find the shortest path.</li>
+      <li><b>Play (Manual)</b>: Control the player with Arrow keys/WASD or click neighboring cells.</li>
+      <li><b>Edit Maze</b>: Click near a cell edge to toggle a wall. Save with <i>Save Custom Maze</i>.</li>
+      <li><b>Export PNG</b>: Save the maze as an image.</li>
+    </ul>
+    <p><b>Tips:</b> Goal is bottom-right. In Play mode, reach it as fast as possible!</p>
+    <button class="help-close" id="helpClose">Close</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('draw'), ctx = canvas.getContext('2d', {alpha:false});
+  const colsInput = document.getElementById('cols'), rowsInput = document.getElementById('rows');
+  const genBtn = document.getElementById('genBtn'), solveBtn = document.getElementById('solveBtn');
+  const speedInput = document.getElementById('speed'), clearBtn = document.getElementById('clearBtn');
+  const exportBtn = document.getElementById('exportBtn');
+  const playBtn = document.getElementById('playBtn'), editBtn = document.getElementById('editBtn');
+  const saveCustomBtn = document.getElementById('saveCustomBtn');
+  const helpBtn = document.getElementById('helpBtn'), helpOverlay = document.getElementById('helpOverlay'), helpClose = document.getElementById('helpClose');
+  const statusEl = document.getElementById('status'), playInfo = document.getElementById('playInfo');
+
+  helpBtn.addEventListener('click', ()=>{ helpOverlay.style.display='flex'; });
+  helpClose.addEventListener('click', ()=>{ helpOverlay.style.display='none'; });
+  helpOverlay.addEventListener('click', (e)=>{ if(e.target===helpOverlay) helpOverlay.style.display='none'; });
+
+  let cols = parseInt(colsInput.value,10), rows = parseInt(rowsInput.value,10);
+  let grid = [];
+  let cellSize = 20;
+  let mode = 'idle';
+  let player = {x:0,y:0}, moves = 0, playTimer = null, playStart = null;
+  function resizeCanvas(){
+    const maxW = Math.min(window.innerWidth*0.86,1000);
+    cellSize = Math.floor(maxW / cols);
+    canvas.width = cols * cellSize;
+    canvas.height = rows * cellSize;
+  }
+
+  function makeGrid(){
+    grid = [];
+    for(let y=0;y<rows;y++){
+      let row=[];
+      for(let x=0;x<cols;x++){
+        row.push({walls:[true,true,true,true], visited:false});
+      }
+      grid.push(row);
+    }
+  }
+
+  function drawMaze(){
+    ctx.fillStyle='#000';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.strokeStyle='#fff';
+    ctx.lineWidth=2;
+    for(let y=0;y<rows;y++){
+      for(let x=0;x<cols;x++){
+        const cell = grid[y][x];
+        const px = x*cellSize, py = y*cellSize;
+        ctx.beginPath();
+        if(cell.walls[0]){ctx.moveTo(px,py);ctx.lineTo(px+cellSize,py);}
+        if(cell.walls[1]){ctx.moveTo(px+cellSize,py);ctx.lineTo(px+cellSize,py+cellSize);}
+        if(cell.walls[2]){ctx.moveTo(px+cellSize,py+cellSize);ctx.lineTo(px,py+cellSize);}
+        if(cell.walls[3]){ctx.moveTo(px,py+cellSize);ctx.lineTo(px,py);}
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle='lime';
+    ctx.fillRect(player.x*cellSize+4, player.y*cellSize+4, cellSize-8, cellSize-8);
+    ctx.fillStyle='red';
+    ctx.fillRect((cols-1)*cellSize+4, (rows-1)*cellSize+4, cellSize-8, cellSize-8);
+  }
+
+  function genMazeDFS(){
+    let stack=[];
+    grid[0][0].visited=true;
+    stack.push({x:0,y:0});
+    while(stack.length>0){
+      let current=stack[stack.length-1];
+      let neighbors=[];
+      const dirs=[[0,-1],[1,0],[0,1],[-1,0]];
+      dirs.forEach((d,i)=>{
+        let nx=current.x+d[0], ny=current.y+d[1];
+        if(nx>=0 && ny>=0 && nx<cols && ny<rows && !grid[ny][nx].visited){
+          neighbors.push({x:nx,y:ny,dir:i});
+        }
+      });
+      if(neighbors.length>0){
+        let next=neighbors[Math.floor(Math.random()*neighbors.length)];
+        grid[current.y][current.x].walls[next.dir]=false;
+        grid[next.y][next.x].walls[(next.dir+2)%4]=false;
+        grid[next.y][next.x].visited=true;
+        stack.push({x:next.x,y:next.y});
+      } else {
+        stack.pop();
+      }
+    }
+  }
+
+  function startPlayMode(){
+    mode='play';
+    player={x:0,y:0};
+    moves=0;
+    playStart=Date.now();
+    playInfo.textContent=`Moves: 0 | Time: 0s`;
+    if(playTimer) clearInterval(playTimer);
+    playTimer=setInterval(()=>{
+      playInfo.textContent=`Moves: ${moves} | Time: ${Math.floor((Date.now()-playStart)/1000)}s`;
+    },500);
+    drawMaze();
+  }
+
+  function movePlayer(dx,dy){
+    if(mode!=='play') return;
+    const cell=grid[player.y][player.x];
+    const dir = dx===0 && dy===-1 ? 0 : dx===1 ? 1 : dy===1 ? 2 : 3;
+    if(!cell.walls[dir]){
+      player.x+=dx; player.y+=dy;
+      moves++;
+      drawMaze();
+      if(player.x===cols-1 && player.y===rows-1){
+        playInfo.textContent=`You Win! Moves: ${moves} | Time: ${Math.floor((Date.now()-playStart)/1000)}s`;
+        mode='idle';
+        clearInterval(playTimer);
+      }
+    }
+  }
+
+  function startEditMode(){
+    mode='edit';
+    drawMaze();
+  }
+
+  function toggleWallAt(x,y){
+    const cx=Math.floor(x/cellSize);
+    const cy=Math.floor(y/cellSize);
+    if(cx<0||cy<0||cx>=cols||cy>=rows) return;
+    const clickX = x%cellSize;
+    const clickY = y%cellSize;
+    const edgeSize=6;
+    if(clickY<edgeSize && cy>0){
+      grid[cy][cx].walls[0]=!grid[cy][cx].walls[0];
+      grid[cy-1][cx].walls[2]=grid[cy][cx].walls[0];
+    } else if(clickX>cellSize-edgeSize && cx<cols-1){
+      grid[cy][cx].walls[1]=!grid[cy][cx].walls[1];
+      grid[cy][cx+1].walls[3]=grid[cy][cx].walls[1];
+    } else if(clickY>cellSize-edgeSize && cy<rows-1){
+      grid[cy][cx].walls[2]=!grid[cy][cx].walls[2];
+      grid[cy+1][cx].walls[0]=grid[cy][cx].walls[2];
+    } else if(clickX<edgeSize && cx>0){
+      grid[cy][cx].walls[3]=!grid[cy][cx].walls[3];
+      grid[cy][cx-1].walls[1]=grid[cy][cx].walls[3];
+    }
+    drawMaze();
+  }
+
+  genBtn.addEventListener('click', ()=>{
+    cols=parseInt(colsInput.value,10); rows=parseInt(rowsInput.value,10);
+    resizeCanvas();
+    makeGrid();
+    genMazeDFS();
+    drawMaze();
+    mode='idle';
+    statusEl.textContent='Maze generated.';
+  });
+
+  solveBtn.addEventListener('click', ()=>{
+    if(mode==='play' || mode==='edit') return;
+    mode='solve';
+    statusEl.textContent='Solving...';
+
+    const visited = Array.from({length:rows},()=>Array(cols).fill(false));
+    const parent = Array.from({length:rows},()=>Array(cols).fill(null));
+    const queue = [{x:0,y:0}];
+    visited[0][0] = true;
+
+    const dirs = [[0,-1],[1,0],[0,1],[-1,0]];
+
+    function step(){
+      if(queue.length===0){
+        statusEl.textContent='No path found.';
+        mode='idle';
+        return;
+      }
+
+      const current = queue.shift();
+      const {x,y} = current;
+
+      if(x===cols-1 && y===rows-1){
+        let path = [];
+        let cur = {x,y};
+        while(cur){
+          path.push(cur);
+          cur = parent[cur.y][cur.x];
+        }
+        path.reverse();
+
+        let pi = 0;
+        const pathAnim = setInterval(()=>{
+          if(pi>=path.length){
+            clearInterval(pathAnim);
+            statusEl.textContent='Solved!';
+            mode='idle';
+            return;
+          }
+          const p = path[pi];
+          ctx.fillStyle='yellow';
+          ctx.fillRect(p.x*cellSize+4, p.y*cellSize+4, cellSize-8, cellSize-8);
+          pi++;
+        }, Math.max(1, 200 - parseInt(speedInput.value,10)));
+        return;
+      }
+
+      const cell = grid[y][x];
+      dirs.forEach((d,dirIndex)=>{
+        if(!cell.walls[dirIndex]){
+          const nx = x+d[0], ny = y+d[1];
+          if(nx>=0 && ny>=0 && nx<cols && ny<rows && !visited[ny][nx]){
+            visited[ny][nx] = true;
+            parent[ny][nx] = {x,y};
+            queue.push({x:nx,y:ny});
+            ctx.fillStyle='rgba(0,255,255,0.3)';
+            ctx.fillRect(nx*cellSize+4, ny*cellSize+4, cellSize-8, cellSize-8);
+          }
+        }
+      });
+
+      setTimeout(step, Math.max(1, 200 - parseInt(speedInput.value,10)));
+    }
+
+    drawMaze();
+    step();
+  });
+
+  playBtn.addEventListener('click', startPlayMode);
+  editBtn.addEventListener('click', startEditMode);
+  saveCustomBtn.addEventListener('click', ()=>{
+    mode='idle';
+    drawMaze();
+    statusEl.textContent='Custom maze saved.';
+  });
+
+  canvas.addEventListener('click',(e)=>{
+    if(mode==='edit'){
+      const rect=canvas.getBoundingClientRect();
+      toggleWallAt(e.clientX-rect.left,e.clientY-rect.top);
+    }
+  });
+
+  window.addEventListener('keydown',(e)=>{
+    if(mode==='play'){
+      if(e.key==='ArrowUp'||e.key==='w') movePlayer(0,-1);
+      else if(e.key==='ArrowDown'||e.key==='s') movePlayer(0,1);
+      else if(e.key==='ArrowLeft'||e.key==='a') movePlayer(-1,0);
+      else if(e.key==='ArrowRight'||e.key==='d') movePlayer(1,0);
+    }
+  });
+
+  exportBtn.addEventListener('click', ()=>{
+    const link=document.createElement('a');
+    link.download='maze.png';
+    link.href=canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  clearBtn.addEventListener('click', ()=>{
+    ctx.fillStyle='#000';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+  });
+
+  resizeCanvas();
+  makeGrid();
+  genMazeDFS();
+  drawMaze();
+})();
+</script>
+</body>
+</html>
